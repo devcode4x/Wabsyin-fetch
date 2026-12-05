@@ -8,8 +8,9 @@ use Wabsyin\Core\Config;
 
 final class YtDlpClient
 {
-    public function __construct(private readonly Config $config)
-    {
+    public function __construct(
+        private readonly Config $config
+    ) {
     }
 
     public function enabled(): bool
@@ -39,10 +40,10 @@ final class YtDlpClient
 
         $command = [
             $binary,
+            '--ignore-config',
             '--dump-single-json',
             '--no-playlist',
             '--no-warnings',
-            '--no-cookies',
             '--socket-timeout',
             '10',
             '--',
@@ -52,8 +53,8 @@ final class YtDlpClient
         $result = $this->runCommand($command, $timeout);
 
         if (
-            $result['exit_code'] !== 0 ||
-            trim($result['stdout']) === ''
+            $result['exit_code'] !== 0
+            || trim($result['stdout']) === ''
         ) {
             return null;
         }
@@ -97,7 +98,7 @@ final class YtDlpClient
 
         $stdout = '';
         $stderr = '';
-        $exitCode = null;
+        $exitCode = -1;
         $startedAt = microtime(true);
 
         while (true) {
@@ -106,7 +107,7 @@ final class YtDlpClient
 
             $status = proc_get_status($process);
 
-            if (!$status['running']) {
+            if ($status['running'] === false) {
                 $exitCode = (int) $status['exitcode'];
                 break;
             }
@@ -114,7 +115,7 @@ final class YtDlpClient
             if ((microtime(true) - $startedAt) >= $timeout) {
                 proc_terminate($process, 9);
                 $exitCode = 124;
-                $stderr .= "\nyt-dlp timed out.";
+                $stderr .= PHP_EOL . 'yt-dlp timed out.';
                 break;
             }
 
@@ -129,7 +130,7 @@ final class YtDlpClient
 
         $closeCode = proc_close($process);
 
-        if ($exitCode === null || $exitCode === -1) {
+        if ($exitCode === -1 && $closeCode !== -1) {
             $exitCode = $closeCode;
         }
 
