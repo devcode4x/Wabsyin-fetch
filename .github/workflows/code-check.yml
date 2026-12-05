@@ -1,0 +1,129 @@
+name: WABSYIN Full Code Check
+
+on:
+  push:
+    branches:
+      - main
+      - master
+
+  pull_request:
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  php-code-check:
+    name: PHP Syntax and Composer Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: curl, json, mbstring, xml
+          tools: composer
+          coverage: none
+
+      - name: Validate Composer Configuration
+        run: composer validate --strict
+
+      - name: Install PHP Dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Check Every PHP File
+        shell: bash
+        run: |
+          set -e
+
+          echo "Searching PHP files recursively..."
+
+          mapfile -t PHP_FILES < <(
+            find . \
+              -path './vendor' -prune -o \
+              -path './.git' -prune -o \
+              -type f -name '*.php' -print
+          )
+
+          if [ "${#PHP_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No PHP files found!"
+            exit 1
+          fi
+
+          echo "Found ${#PHP_FILES[@]} PHP files"
+
+          for FILE in "${PHP_FILES[@]}"; do
+            echo "Checking: $FILE"
+            php -l "$FILE"
+          done
+
+          echo "All PHP files passed syntax check!"
+
+      - name: Check Composer Autoload
+        run: composer dump-autoload --optimize --strict-psr
+
+      - name: Validate JSON Files
+        shell: bash
+        run: |
+          set -e
+
+          find . \
+            -path './vendor' -prune -o \
+            -path './.git' -prune -o \
+            -type f -name '*.json' -print0 |
+          while IFS= read -r -d '' FILE; do
+            echo "Checking JSON: $FILE"
+            python3 -m json.tool "$FILE" > /dev/null
+          done
+
+          echo "JSON validation complete!"
+
+      - name: Validate YAML Files
+        run: |
+          python3 -m pip install pyyaml
+
+          python3 - <<'PY'
+          import pathlib
+          import yaml
+
+          excluded = {"vendor", ".git"}
+          files = []
+
+          for path in pathlib.Path(".").rglob("*"):
+              if not path.is_file():
+                  continue
+
+              if any(part in excluded for part in path.parts):
+                  continue
+
+              if path.suffix.lower() in {".yml", ".yaml"}:
+                  files.append(path)
+
+          for file in files:
+              print(f"Checking YAML: {file}")
+
+              with file.open("r", encoding="utf-8") as f:
+                  list(yaml.load_all(f, Loader=yaml.BaseLoader))
+
+          print(f"YAML validation passed: {len(files)} files")
+          PY
+
+  docker-build-check:
+    name: Docker Build Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: |
+          docker build --no-cache -t wabsyin-fetch-check .
+
+      - name: Docker Build Success
+        run: echo "Docker image built successfully!"
