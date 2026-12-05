@@ -1,0 +1,30 @@
+{
+  "name": "wabsyin/downloader",
+  "description": "Universal Media Downloader REST API for public and authorized media only.",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.3",
+    "slim/slim": "^4.14",
+    "slim/psr7": "^1.7",
+    "guzzlehttp/guzzle": "^7.9",
+    "vlucas/phpdotenv": "^5.6",
+    "monolog/monolog": "^3.8",
+    "predis/predis": "^2.2"
+  },
+  "autoload": {
+    "psr-4": {
+      "Wabsyin\\": "app/"
+    }
+  },
+  "scripts": {
+    "start": "php -S 0.0.0.0:8080 -t public",
+    "check": "php -l public/index.php"
+  },
+  "config": {
+    "sort-packages": true,
+    "allow-plugins": {}
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
+}
