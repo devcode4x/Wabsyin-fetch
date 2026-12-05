@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Wabsyin\Services;
 
-use Symfony\Component\Process\Process;
 use Wabsyin\Core\Config;
 
 final class YtDlpClient
@@ -24,30 +23,38 @@ final class YtDlpClient
             return null;
         }
 
-        $binary = (string) $this->config->get('YTDLP_BINARY', '/usr/local/bin/yt-dlp');
+        $binary = (string) $this->config->get(
+            'YTDLP_BINARY',
+            '/usr/local/bin/yt-dlp'
+        );
 
-        if (!is_executable($binary)) {
+        if (!is_file($binary) || !is_executable($binary)) {
             return null;
         }
 
-        $timeout = $this->config->int('YTDLP_TIMEOUT_SECONDS', 30);
+        $timeout = max(
+            5,
+            $this->config->int('YTDLP_TIMEOUT_SECONDS', 30)
+        );
 
         $command = [
             $binary,
             '--dump-single-json',
             '--no-playlist',
             '--no-warnings',
-            '--no-call-home',
-            '--no-check-certificate',
             '--no-cookies',
             '--socket-timeout',
             '10',
+            '--',
             $url,
         ];
 
         $result = $this->runCommand($command, $timeout);
 
-        if ($result['exit_code'] !== 0 || trim($result['stdout']) === '') {
+        if (
+            $result['exit_code'] !== 0 ||
+            trim($result['stdout']) === ''
+        ) {
             return null;
         }
 
@@ -64,46 +71,67 @@ final class YtDlpClient
             2 => ['pipe', 'w'],
         ];
 
-        $process = proc_open($command, $descriptors, $pipes);
+        $pipes = [];
+
+        $process = proc_open(
+            $command,
+            $descriptors,
+            $pipes,
+            null,
+            null,
+            ['bypass_shell' => true]
+        );
 
         if (!is_resource($process)) {
-            return ['exit_code' => 1, 'stdout' => '', 'stderr' => 'Unable to start process'];
+            return [
+                'exit_code' => 1,
+                'stdout' => '',
+                'stderr' => 'Unable to start yt-dlp.',
+            ];
         }
 
         fclose($pipes[0]);
 
-        stream_set_blocking($pipes[1](https://www.facebook.com/youtube/), false);
-        stream_set_blocking($pipes[2](https://www.youtube.com/youtube), false);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
 
         $stdout = '';
         $stderr = '';
-        $start = time();
+        $exitCode = null;
+        $startedAt = microtime(true);
 
         while (true) {
-            $stdout .= stream_get_contents($pipes[1](https://www.facebook.com/youtube/)) ?: '';
-            $stderr .= stream_get_contents($pipes[2](https://www.youtube.com/youtube)) ?: '';
+            $stdout .= stream_get_contents($pipes[1]) ?: '';
+            $stderr .= stream_get_contents($pipes[2]) ?: '';
 
             $status = proc_get_status($process);
 
             if (!$status['running']) {
+                $exitCode = (int) $status['exitcode'];
                 break;
             }
 
-            if (time() - $start > $timeout) {
+            if ((microtime(true) - $startedAt) >= $timeout) {
                 proc_terminate($process, 9);
+                $exitCode = 124;
+                $stderr .= "\nyt-dlp timed out.";
                 break;
             }
 
             usleep(100000);
         }
 
-        $stdout .= stream_get_contents($pipes[1](https://www.facebook.com/youtube/)) ?: '';
-        $stderr .= stream_get_contents($pipes[2](https://www.youtube.com/youtube)) ?: '';
+        $stdout .= stream_get_contents($pipes[1]) ?: '';
+        $stderr .= stream_get_contents($pipes[2]) ?: '';
 
-        fclose($pipes[1](https://www.facebook.com/youtube/));
-        fclose($pipes[2](https://www.youtube.com/youtube));
+        fclose($pipes[1]);
+        fclose($pipes[2]);
 
-        $exitCode = proc_close($process);
+        $closeCode = proc_close($process);
+
+        if ($exitCode === null || $exitCode === -1) {
+            $exitCode = $closeCode;
+        }
 
         return [
             'exit_code' => $exitCode,
