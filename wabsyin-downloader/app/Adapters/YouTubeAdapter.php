@@ -18,8 +18,12 @@ final class YouTubeAdapter extends AbstractAdapter
     {
         $host = $this->host($url);
 
-        return str_contains($host, 'youtube.com')
-            || str_contains($host, 'youtu.be');
+        return $host === 'youtu.be'
+            || $host === 'www.youtu.be'
+            || $host === 'youtube.com'
+            || $host === 'www.youtube.com'
+            || $host === 'm.youtube.com'
+            || $host === 'music.youtube.com';
     }
 
     public function detectContentType(string $url): string
@@ -41,19 +45,26 @@ final class YouTubeAdapter extends AbstractAdapter
     {
         $contentType = $this->detectContentType($url);
 
-        $ytDlpInfo = $this->tryYtDlp($url, $this->platform(), $contentType);
+        $ytDlpInfo = $this->tryYtDlp(
+            $url,
+            $this->platform(),
+            $contentType
+        );
 
         if ($ytDlpInfo !== null) {
             return $ytDlpInfo;
         }
 
-        $data = $this->oEmbed('https://www.youtube.com/oembed', $url);
+        $data = $this->oEmbed(
+            'https://www.youtube.com/oembed',
+            $url
+        );
 
         if ($data === null) {
             return MediaInfo::unsupported(
                 $this->platform(),
                 $contentType,
-                'YouTube metadata is unavailable for this URL without login, cookies, or an API key.',
+                'YouTube metadata is unavailable for this public URL.',
                 $url
             );
         }
@@ -63,42 +74,93 @@ final class YouTubeAdapter extends AbstractAdapter
             platform: $this->platform(),
             contentType: $contentType,
             url: $url,
-            title: $this->nullableString($data['title'] ?? null),
+            title: $this->nullableString(
+                $data['title'] ?? null
+            ),
             author: new Author(
-                name: $this->nullableString($data['author_name'] ?? null),
-                url: $this->nullableString($data['author_url'] ?? null)
+                name: $this->nullableString(
+                    $data['author_name'] ?? null
+                ),
+                url: $this->nullableString(
+                    $data['author_url'] ?? null
+                )
             ),
             thumbnail: $this->thumbnailFromUrl($url),
-            error: 'Direct YouTube download URL is unavailable unless ENABLE_YTDLP=true and the media is public/authorized.'
+            error: $this->downloadNotice()
         );
+    }
+
+    private function downloadNotice(): ?string
+    {
+        if ($this->ytDlp !== null && $this->ytDlp->enabled()) {
+            return null;
+        }
+
+        return 'Direct download extraction is disabled. '
+            . 'Set ENABLE_YTDLP=true for public and authorized media.';
     }
 
     private function thumbnailFromUrl(string $url): ?string
     {
-        $id = $this->videoId($url);
+        $videoId = $this->videoId($url);
 
-        return $id === null ? null : 'https://i.ytimg.com/vi/' . $id . '/hqdefault.jpg';
+        if ($videoId === null) {
+            return null;
+        }
+
+        return 'https://i.ytimg.com/vi/'
+            . rawurlencode($videoId)
+            . '/hqdefault.jpg';
     }
 
     private function videoId(string $url): ?string
     {
         $host = $this->host($url);
+        $path = $this->path($url);
 
-        if (str_contains($host, 'youtu.be')) {
-            $id = trim($this->path($url), '/');
-            return $id !== '' ? $id : null;
+        if ($host === 'youtu.be' || $host === 'www.youtu.be') {
+            $videoId = trim($path, '/');
+
+            return $this->validVideoId($videoId)
+                ? $videoId
+                : null;
         }
 
-        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        parse_str(
+            (string) parse_url($url, PHP_URL_QUERY),
+            $query
+        );
 
-        if (isset($query['v']) && is_string($query['v'])) {
+        if (
+            isset($query['v'])
+            && is_string($query['v'])
+            && $this->validVideoId($query['v'])
+        ) {
             return $query['v'];
         }
 
-        if (preg_match('~/shorts/([^/?#]+)~', $url, $matches)) {
-            return $matches[1](https://www.facebook.com/youtube/);
+        $matched = preg_match(
+            '~/(?:shorts|embed|live)/([^/?#]+)~',
+            $path,
+            $matches
+        );
+
+        if (
+            $matched === 1
+            && isset($matches[1])
+            && $this->validVideoId($matches[1])
+        ) {
+            return $matches[1];
         }
 
         return null;
+    }
+
+    private function validVideoId(string $videoId): bool
+    {
+        return preg_match(
+            '/^[A-Za-z0-9_-]{6,20}$/',
+            $videoId
+        ) === 1;
     }
 }
