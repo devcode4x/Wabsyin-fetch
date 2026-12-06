@@ -1,15 +1,22 @@
-name: Temporary WABSYIN API Host
+name: AUTO HOST - Temporary WABSYIN API
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "wabsyin-downloader/**"
+      - ".github/workflows/temporary-host.yml"
+
   workflow_dispatch:
     inputs:
       minutes:
-        description: "How long should the temporary API stay online?"
+        description: "How long should the API stay online?"
         required: true
-        default: "30"
+        default: "60"
         type: choice
         options:
-          - "10"
+          - "15"
           - "30"
           - "60"
 
@@ -17,29 +24,80 @@ permissions:
   contents: read
 
 concurrency:
-  group: wabsyin-temporary-host
+  group: wabsyin-temporary-public-host
   cancel-in-progress: true
 
 jobs:
   temporary-host:
-    name: Start Temporary Public API
+    name: WABSYIN Temporary Public API
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Select hosting duration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            HOST_MINUTES="${{ inputs.minutes }}"
+          else
+            HOST_MINUTES="60"
+          fi
+
+          case "$HOST_MINUTES" in
+            15|30|60)
+              ;;
+            *)
+              HOST_MINUTES="60"
+              ;;
+          esac
+
+          echo "HOST_MINUTES=$HOST_MINUTES" >> "$GITHUB_ENV"
+          echo "Hosting duration: $HOST_MINUTES minutes"
+
+      - name: Validate project files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REQUIRED_FILES=(
+            "wabsyin-downloader/Dockerfile"
+            "wabsyin-downloader/composer.json"
+            "wabsyin-downloader/public/index.php"
+            "wabsyin-downloader/app/routes.php"
+          )
+
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "Missing required file: $file"
+              exit 1
+            fi
+          done
+
+          echo "All required project files are present."
+
       - name: Build WABSYIN Docker image
         working-directory: wabsyin-downloader
+        shell: bash
         run: |
+          set -euo pipefail
+
           docker build \
-            --tag wabsyin-downloader:temporary \
             --file Dockerfile \
+            --tag wabsyin-downloader:temporary \
             .
 
       - name: Start WABSYIN container
+        shell: bash
         run: |
+          set -euo pipefail
+
+          docker rm --force wabsyin-temporary 2>/dev/null || true
+
           docker run \
             --detach \
             --name wabsyin-temporary \
@@ -50,7 +108,7 @@ jobs:
             --env API_KEY_ENABLED=false \
             --env API_KEYS="" \
             --env RATE_LIMIT_ENABLED=true \
-            --env RATE_LIMIT_REQUESTS=30 \
+            --env RATE_LIMIT_REQUESTS=120 \
             --env RATE_LIMIT_WINDOW_SECONDS=60 \
             --env CACHE_DRIVER=none \
             --env ENABLE_YTDLP=true \
@@ -63,164 +121,354 @@ jobs:
             --env CORS_ALLOW_ORIGIN="*" \
             wabsyin-downloader:temporary
 
-      - name: Wait for API health check
+          docker ps \
+            --filter "name=wabsyin-temporary" \
+            --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+
+      - name: Wait for local API
         shell: bash
         run: |
           set -euo pipefail
 
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 90); do
+            if ! docker inspect \
+              --format='{{.State.Running}}' \
+              wabsyin-temporary 2>/dev/null |
+              grep -q '^true$'
+            then
+              echo "WABSYIN container stopped unexpectedly."
+              docker logs wabsyin-temporary || true
+              exit 1
+            fi
+
             if curl \
               --silent \
               --show-error \
               --fail \
+              --connect-timeout 5 \
+              --max-time 15 \
               http://127.0.0.1:8080/api/health \
-              > health.json
+              > local-health.json
             then
-              echo "WABSYIN API is healthy:"
-              cat health.json
+              echo "Local WABSYIN API is healthy:"
+              cat local-health.json
               exit 0
             fi
 
-            echo "Waiting for API: attempt ${attempt}/60"
+            echo "Waiting for local API: attempt ${attempt}/90"
             sleep 2
           done
 
-          echo "API failed to start."
-          docker logs wabsyin-temporary
+          echo "Local API did not become healthy."
+          docker logs wabsyin-temporary || true
           exit 1
 
-      - name: Install cloudflared
+      - name: Install Cloudflare Tunnel
+        shell: bash
         run: |
+          set -euo pipefail
+
           curl \
             --fail \
             --location \
             --silent \
             --show-error \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 3 \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             --output cloudflared
 
-          chmod +x cloudflared
+          chmod 0755 cloudflared
           ./cloudflared --version
 
-      - name: Create temporary public URL
+      - name: Create and verify public URL
         id: tunnel
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
-          nohup ./cloudflared tunnel \
-            --url http://127.0.0.1:8080 \
-            --no-autoupdate \
-            > cloudflared.log 2>&1 &
+          FINAL_URL=""
+          FINAL_PID=""
 
-          echo $! > cloudflared.pid
+          rm -f \
+            cloudflared.pid \
+            temporary-url.txt \
+            public-health.json \
+            curl-error.log
 
-          PUBLIC_URL=""
+          for tunnel_attempt in 1 2; do
+            LOG_FILE="cloudflared-attempt-${tunnel_attempt}.log"
 
-          for attempt in $(seq 1 60); do
-            PUBLIC_URL="$(
-              grep -oE \
-                'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
-                cloudflared.log |
-              head -n 1 ||
-              true
-            )"
+            echo ""
+            echo "Starting Cloudflare Tunnel attempt ${tunnel_attempt}/2"
+            echo ""
 
-            if [ -n "$PUBLIC_URL" ]; then
+            rm -f "$LOG_FILE" curl-error.log
+
+            nohup ./cloudflared tunnel \
+              --url http://127.0.0.1:8080 \
+              --no-autoupdate \
+              > "$LOG_FILE" 2>&1 &
+
+            TUNNEL_PID=$!
+
+            echo "Tunnel process ID: $TUNNEL_PID"
+
+            CANDIDATE_URL=""
+
+            for url_attempt in $(seq 1 90); do
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                echo "Cloudflare Tunnel stopped before providing a URL."
+                cat "$LOG_FILE" || true
+                break
+              fi
+
+              CANDIDATE_URL="$(
+                grep -oE \
+                  'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
+                  "$LOG_FILE" |
+                head -n 1 ||
+                true
+              )"
+
+              if [ -n "$CANDIDATE_URL" ]; then
+                break
+              fi
+
+              echo "Waiting for tunnel URL: ${url_attempt}/90"
+              sleep 2
+            done
+
+            if [ -z "$CANDIDATE_URL" ]; then
+              echo "Tunnel attempt ${tunnel_attempt} did not return a URL."
+
+              kill "$TUNNEL_PID" 2>/dev/null || true
+              wait "$TUNNEL_PID" 2>/dev/null || true
+
+              continue
+            fi
+
+            CANDIDATE_HOST="${CANDIDATE_URL#https://}"
+
+            echo ""
+            echo "Cloudflare assigned this candidate URL:"
+            echo "$CANDIDATE_URL"
+            echo ""
+            echo "Waiting for DNS and HTTP availability."
+            echo ""
+
+            echo "::notice title=Cloudflare URL waiting for DNS::${CANDIDATE_URL}"
+
+            for health_attempt in $(seq 1 90); do
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                echo "Cloudflare Tunnel stopped during verification."
+                cat "$LOG_FILE" || true
+                break
+              fi
+
+              if getent ahostsv4 "$CANDIDATE_HOST" >/dev/null 2>&1; then
+                if curl \
+                  --silent \
+                  --show-error \
+                  --fail \
+                  --connect-timeout 10 \
+                  --max-time 25 \
+                  "${CANDIDATE_URL}/api/health" \
+                  > public-health.json \
+                  2> curl-error.log
+                then
+                  FINAL_URL="$CANDIDATE_URL"
+                  FINAL_PID="$TUNNEL_PID"
+                  break
+                fi
+
+                if [ $((health_attempt % 5)) -eq 0 ]; then
+                  echo "DNS works, but HTTP is not ready yet: ${health_attempt}/90"
+                  tail -n 2 curl-error.log 2>/dev/null || true
+                fi
+              else
+                if [ $((health_attempt % 5)) -eq 0 ]; then
+                  echo "DNS has not propagated yet: ${health_attempt}/90"
+                fi
+              fi
+
+              sleep 4
+            done
+
+            if [ -n "$FINAL_URL" ]; then
               break
             fi
 
-            echo "Waiting for temporary URL: attempt ${attempt}/60"
-            sleep 2
+            echo "Tunnel attempt ${tunnel_attempt} did not become publicly reachable."
+            cat "$LOG_FILE" || true
+
+            kill "$TUNNEL_PID" 2>/dev/null || true
+            wait "$TUNNEL_PID" 2>/dev/null || true
           done
 
-          if [ -z "$PUBLIC_URL" ]; then
-            echo "Could not create a temporary tunnel."
-            cat cloudflared.log
+          if [ -z "$FINAL_URL" ] || [ -z "$FINAL_PID" ]; then
+            echo ""
+            echo "Cloudflare could not create a reachable Quick Tunnel."
+            echo ""
+
+            for log in cloudflared-attempt-*.log; do
+              if [ -f "$log" ]; then
+                echo "===== $log ====="
+                cat "$log"
+              fi
+            done
+
             exit 1
           fi
 
-          curl \
-            --silent \
-            --show-error \
-            --fail \
-            --retry 10 \
-            --retry-delay 2 \
-            "${PUBLIC_URL}/api/health" \
-            > public-health.json
+          echo "$FINAL_PID" > cloudflared.pid
+          echo "$FINAL_URL" > temporary-url.txt
 
-          echo "url=${PUBLIC_URL}" >> "$GITHUB_OUTPUT"
+          echo "PUBLIC_URL=$FINAL_URL" >> "$GITHUB_ENV"
+          echo "url=$FINAL_URL" >> "$GITHUB_OUTPUT"
 
           echo ""
           echo "================================================"
-          echo "TEMPORARY WABSYIN API URL"
-          echo "${PUBLIC_URL}"
+          echo "WABSYIN TEMPORARY PUBLIC API"
+          echo ""
+          echo "$FINAL_URL"
           echo ""
           echo "Health:"
-          echo "${PUBLIC_URL}/api/health"
+          echo "${FINAL_URL}/api/health"
           echo ""
           echo "Platforms:"
-          echo "${PUBLIC_URL}/api/platforms"
+          echo "${FINAL_URL}/api/platforms"
           echo "================================================"
+          echo ""
 
-      - name: Add URL to workflow summary
-        env:
-          PUBLIC_URL: ${{ steps.tunnel.outputs.url }}
-          ONLINE_MINUTES: ${{ inputs.minutes }}
+          echo "Public health response:"
+          cat public-health.json
+
+          echo "::notice title=WABSYIN Public URL::${FINAL_URL}"
+
+      - name: Publish URL in workflow summary
+        shell: bash
         run: |
+          ENCODED_YOUTUBE_URL="https%3A%2F%2Fwww.youtube.com%2Fshorts%2FTftI2Zy1Ae8"
+
           {
-            echo "# Temporary WABSYIN API"
-            echo ""
-            echo "The API will stay online for approximately **${ONLINE_MINUTES} minutes**."
+            echo "# WABSYIN Temporary Public API"
             echo ""
             echo "## Public URL"
             echo ""
-            echo "${PUBLIC_URL}"
+            echo "### ${PUBLIC_URL}"
             echo ""
-            echo "## Test endpoints"
+            echo "The API will remain online for approximately **${HOST_MINUTES} minutes**."
+            echo ""
+            echo "## API endpoints"
             echo ""
             echo "- [API information](${PUBLIC_URL}/)"
             echo "- [Health check](${PUBLIC_URL}/api/health)"
             echo "- [Supported platforms](${PUBLIC_URL}/api/platforms)"
             echo ""
+            echo "## YouTube test"
+            echo ""
+            echo "- [Test media information](${PUBLIC_URL}/api/info?url=${ENCODED_YOUTUBE_URL})"
+            echo "- [Test media download](${PUBLIC_URL}/api/download?url=${ENCODED_YOUTUBE_URL})"
+            echo ""
             echo "No API key is required."
             echo ""
-            echo "The URL stops working when this workflow finishes or is cancelled."
+            echo "> This URL stops working when the workflow finishes or is cancelled."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep temporary API online
-        env:
-          ONLINE_MINUTES: ${{ inputs.minutes }}
-          PUBLIC_URL: ${{ steps.tunnel.outputs.url }}
+      - name: Upload URL and tunnel logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: wabsyin-temporary-url
+          path: |
+            temporary-url.txt
+            public-health.json
+            cloudflared-attempt-*.log
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Keep public API online
+        shell: bash
         run: |
-          case "$ONLINE_MINUTES" in
-            10|30|60)
-              ;;
-            *)
-              echo "Invalid duration."
+          set -euo pipefail
+
+          END_TIME=$(( $(date +%s) + (HOST_MINUTES * 60) ))
+
+          echo ""
+          echo "WABSYIN is publicly available at:"
+          echo "$PUBLIC_URL"
+          echo ""
+          echo "It will remain online for about $HOST_MINUTES minutes."
+          echo ""
+
+          while [ "$(date +%s)" -lt "$END_TIME" ]; do
+            if ! kill -0 "$(cat cloudflared.pid)" 2>/dev/null; then
+              echo "Cloudflare Tunnel stopped unexpectedly."
               exit 1
-              ;;
-          esac
+            fi
 
-          echo "API available at: ${PUBLIC_URL}"
-          echo "Keeping it online for ${ONLINE_MINUTES} minutes."
+            if ! docker inspect \
+              --format='{{.State.Running}}' \
+              wabsyin-temporary 2>/dev/null |
+              grep -q '^true$'
+            then
+              echo "WABSYIN container stopped unexpectedly."
+              docker logs wabsyin-temporary || true
+              exit 1
+            fi
 
-          sleep "${ONLINE_MINUTES}m"
+            if curl \
+              --silent \
+              --fail \
+              --connect-timeout 10 \
+              --max-time 20 \
+              "${PUBLIC_URL}/api/health" \
+              > /dev/null
+            then
+              REMAINING_SECONDS=$((END_TIME - $(date +%s)))
+              REMAINING_MINUTES=$(((REMAINING_SECONDS + 59) / 60))
+
+              echo "API online. About ${REMAINING_MINUTES} minutes remaining."
+            else
+              echo "Warning: temporary public health check failed."
+            fi
+
+            sleep 60
+          done
+
+          echo "Temporary hosting period completed."
 
       - name: Show diagnostic logs
         if: always()
+        shell: bash
         run: |
-          echo "=== WABSYIN container logs ==="
-          docker logs --tail 200 wabsyin-temporary || true
+          echo "===== Docker container logs ====="
+          docker logs --tail 200 wabsyin-temporary 2>&1 || true
 
-          echo "=== Cloudflare tunnel logs ==="
-          cat cloudflared.log || true
+          echo ""
+          echo "===== Cloudflare Tunnel logs ====="
 
-      - name: Stop temporary API
+          for log in cloudflared-attempt-*.log; do
+            if [ -f "$log" ]; then
+              echo ""
+              echo "----- $log -----"
+              cat "$log"
+            fi
+          done
+
+      - name: Stop temporary services
         if: always()
+        shell: bash
         run: |
           if [ -f cloudflared.pid ]; then
             kill "$(cat cloudflared.pid)" 2>/dev/null || true
           fi
 
-          docker rm --force wabsyin-temporary 2>/dev/null || true
+          pkill -f "cloudflared tunnel" 2>/dev/null || true
+
+          docker rm \
+            --force \
+            wabsyin-temporary \
+            2>/dev/null ||
+            true
