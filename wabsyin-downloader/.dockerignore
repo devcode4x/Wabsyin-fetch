@@ -1,10 +1,7 @@
-.git
-.gitignore
-vendor
+node_modules
+.wrangler
+.dev.vars
 .env
-storage/cache/*
-storage/logs/*
-storage/tmp/*
-!storage/cache/.gitkeep
-!storage/logs/.gitkeep
-!storage/tmp/.gitkeep
+.git
+.github
+npm-debug.log
