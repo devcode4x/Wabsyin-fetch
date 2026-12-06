@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: wabsyin-fetchs
+    runtime: docker
+    plan: free
+    branch: main
+    rootDir: wabsyin-downloader
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: CACHE_DRIVER
+        value: file
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: ENABLE_YTDLP
+        value: "false"
