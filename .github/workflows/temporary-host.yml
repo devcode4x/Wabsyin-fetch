@@ -1,0 +1,226 @@
+name: Temporary WABSYIN API Host
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long should the temporary API stay online?"
+        required: true
+        default: "30"
+        type: choice
+        options:
+          - "10"
+          - "30"
+          - "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wabsyin-temporary-host
+  cancel-in-progress: true
+
+jobs:
+  temporary-host:
+    name: Start Temporary Public API
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build WABSYIN Docker image
+        working-directory: wabsyin-downloader
+        run: |
+          docker build \
+            --tag wabsyin-downloader:temporary \
+            --file Dockerfile \
+            .
+
+      - name: Start WABSYIN container
+        run: |
+          docker run \
+            --detach \
+            --name wabsyin-temporary \
+            --publish 127.0.0.1:8080:80 \
+            --env APP_NAME="WABSYIN DOWNLOADER" \
+            --env APP_ENV=production \
+            --env APP_DEBUG=false \
+            --env API_KEY_ENABLED=false \
+            --env API_KEYS="" \
+            --env RATE_LIMIT_ENABLED=true \
+            --env RATE_LIMIT_REQUESTS=30 \
+            --env RATE_LIMIT_WINDOW_SECONDS=60 \
+            --env CACHE_DRIVER=none \
+            --env ENABLE_YTDLP=true \
+            --env YTDLP_BINARY=/usr/local/bin/yt-dlp \
+            --env YTDLP_TIMEOUT_SECONDS=45 \
+            --env HTTP_TIMEOUT_SECONDS=15 \
+            --env HTTP_CONNECT_TIMEOUT_SECONDS=7 \
+            --env MAX_RESPONSE_BYTES=5242880 \
+            --env MAX_MEDIA_FILE_SIZE_BYTES=524288000 \
+            --env CORS_ALLOW_ORIGIN="*" \
+            wabsyin-downloader:temporary
+
+      - name: Wait for API health check
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 60); do
+            if curl \
+              --silent \
+              --show-error \
+              --fail \
+              http://127.0.0.1:8080/api/health \
+              > health.json
+            then
+              echo "WABSYIN API is healthy:"
+              cat health.json
+              exit 0
+            fi
+
+            echo "Waiting for API: attempt ${attempt}/60"
+            sleep 2
+          done
+
+          echo "API failed to start."
+          docker logs wabsyin-temporary
+          exit 1
+
+      - name: Install cloudflared
+        run: |
+          curl \
+            --fail \
+            --location \
+            --silent \
+            --show-error \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            --output cloudflared
+
+          chmod +x cloudflared
+          ./cloudflared --version
+
+      - name: Create temporary public URL
+        id: tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          nohup ./cloudflared tunnel \
+            --url http://127.0.0.1:8080 \
+            --no-autoupdate \
+            > cloudflared.log 2>&1 &
+
+          echo $! > cloudflared.pid
+
+          PUBLIC_URL=""
+
+          for attempt in $(seq 1 60); do
+            PUBLIC_URL="$(
+              grep -oE \
+                'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
+                cloudflared.log |
+              head -n 1 ||
+              true
+            )"
+
+            if [ -n "$PUBLIC_URL" ]; then
+              break
+            fi
+
+            echo "Waiting for temporary URL: attempt ${attempt}/60"
+            sleep 2
+          done
+
+          if [ -z "$PUBLIC_URL" ]; then
+            echo "Could not create a temporary tunnel."
+            cat cloudflared.log
+            exit 1
+          fi
+
+          curl \
+            --silent \
+            --show-error \
+            --fail \
+            --retry 10 \
+            --retry-delay 2 \
+            "${PUBLIC_URL}/api/health" \
+            > public-health.json
+
+          echo "url=${PUBLIC_URL}" >> "$GITHUB_OUTPUT"
+
+          echo ""
+          echo "================================================"
+          echo "TEMPORARY WABSYIN API URL"
+          echo "${PUBLIC_URL}"
+          echo ""
+          echo "Health:"
+          echo "${PUBLIC_URL}/api/health"
+          echo ""
+          echo "Platforms:"
+          echo "${PUBLIC_URL}/api/platforms"
+          echo "================================================"
+
+      - name: Add URL to workflow summary
+        env:
+          PUBLIC_URL: ${{ steps.tunnel.outputs.url }}
+          ONLINE_MINUTES: ${{ inputs.minutes }}
+        run: |
+          {
+            echo "# Temporary WABSYIN API"
+            echo ""
+            echo "The API will stay online for approximately **${ONLINE_MINUTES} minutes**."
+            echo ""
+            echo "## Public URL"
+            echo ""
+            echo "${PUBLIC_URL}"
+            echo ""
+            echo "## Test endpoints"
+            echo ""
+            echo "- [API information](${PUBLIC_URL}/)"
+            echo "- [Health check](${PUBLIC_URL}/api/health)"
+            echo "- [Supported platforms](${PUBLIC_URL}/api/platforms)"
+            echo ""
+            echo "No API key is required."
+            echo ""
+            echo "The URL stops working when this workflow finishes or is cancelled."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep temporary API online
+        env:
+          ONLINE_MINUTES: ${{ inputs.minutes }}
+          PUBLIC_URL: ${{ steps.tunnel.outputs.url }}
+        run: |
+          case "$ONLINE_MINUTES" in
+            10|30|60)
+              ;;
+            *)
+              echo "Invalid duration."
+              exit 1
+              ;;
+          esac
+
+          echo "API available at: ${PUBLIC_URL}"
+          echo "Keeping it online for ${ONLINE_MINUTES} minutes."
+
+          sleep "${ONLINE_MINUTES}m"
+
+      - name: Show diagnostic logs
+        if: always()
+        run: |
+          echo "=== WABSYIN container logs ==="
+          docker logs --tail 200 wabsyin-temporary || true
+
+          echo "=== Cloudflare tunnel logs ==="
+          cat cloudflared.log || true
+
+      - name: Stop temporary API
+        if: always()
+        run: |
+          if [ -f cloudflared.pid ]; then
+            kill "$(cat cloudflared.pid)" 2>/dev/null || true
+          fi
+
+          docker rm --force wabsyin-temporary 2>/dev/null || true
