@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: wabsyin-downloader-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: API_KEYS
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: MAX_CONCURRENT_EXTRACTIONS
+        value: "2"
+      - key: EXTRACT_TIMEOUT
+        value: "120"
+      - key: INFO_CACHE_TTL
+        value: "300"
+      - key: LINK_TTL_SECONDS
+        value: "3600"
+      - key: ENABLE_MUX
+        value: "true"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: YOUTUBE_CLIENTS
+        value: "mweb,tv_simply,web_safari,android_vr"
+      - key: YTDLP_JS_RUNTIME
+        value: "deno"
+      - key: YTDLP_POT_BASE_URL
+        value: "http://127.0.0.1:4416"

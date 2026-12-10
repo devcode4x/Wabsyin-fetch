@@ -1,0 +1,28 @@
+services:
+  wabsyin-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wabsyin-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      SECRET_KEY: "replace-with-at-least-32-random-characters"
+      API_KEYS: "replace-with-your-api-key"
+      CORS_ORIGINS: "*"
+      PUBLIC_BASE_URL: "http://localhost:8000"
+      RATE_LIMIT_PER_MINUTE: "60"
+      MAX_CONCURRENT_EXTRACTIONS: "4"
+      EXTRACT_TIMEOUT: "120"
+      INFO_CACHE_TTL: "300"
+      LINK_TTL_SECONDS: "3600"
+      ENABLE_MUX: "true"
+      WEB_CONCURRENCY: "1"
+      YOUTUBE_CLIENTS: "mweb,tv_simply,web_safari,android_vr"
+      YTDLP_JS_RUNTIME: "deno"
+      YTDLP_POT_BASE_URL: "http://127.0.0.1:4416"
+      PROXY_URL: ""
+    tmpfs:
+      - /tmp:size=512m,mode=1777

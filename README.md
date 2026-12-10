@@ -1,295 +1,83 @@
-# WABSYIN Downloader
+# Wabsyin Cookieless Downloader API
 
-Universal Media Downloader REST API built with PHP 8.3, Slim Framework, Guzzle, Docker, optional Redis cache, FFmpeg, and optional no-cookie `yt-dlp` extraction.
+FastAPI project for resolving and streaming publicly accessible media links from YouTube, Instagram, and Pinterest. The API design in this project does not use account cookies or login credentials.
 
-## Important policy
-
-This API is for public and authorized media only.
-
-It does not:
-
-- use browser cookies
-- require `cookies.txt`
-- require user login sessions
-- bypass private accounts
-- bypass paywalls
-- bypass DRM
-- fake unsupported download links
-
-Some platforms do not provide official public direct-download APIs. For those platforms, WABSYIN returns metadata where available and a structured unsupported error when direct media extraction is not possible.
-
-Optional `yt-dlp` support can be enabled for public/authorized media extraction:
-
-```env
-ENABLE_YTDLP=true
-```
-
-## Supported platform detection
-
-- YouTube
-- YouTube Shorts
-- YouTube Community Posts
-- Instagram
-- Instagram Reels
-- Instagram Posts
-- Facebook
-- Facebook Reels
-- TikTok
-- Pinterest
-- Twitter/X
-- Reddit
-- Threads
-
-## Endpoints
-
-### GET /
-
-API information.
-
-### GET /api/health
-
-Health check.
-
-Example:
-
-```bash
-curl http://localhost:8080/api/health
-```
-
-### GET /api/platforms
-
-Supported platforms.
-
-Example:
-
-```bash
-curl http://localhost:8080/api/platforms
-```
-
-### GET /api/info?url=
-
-Extract metadata.
-
-Example:
-
-```bash
-curl "http://localhost:8080/api/info?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-```
-
-### GET /api/download?url=
-
-Return authorized direct download information if available.
-
-Example:
-
-```bash
-curl "http://localhost:8080/api/download?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-```
-
-Optional query parameters:
-
-- `quality=720p`
-- `format_id=22`
-
-### GET /api/thumbnail?url=
-
-Return thumbnail information.
-
-Example:
-
-```bash
-curl "http://localhost:8080/api/thumbnail?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-```
-
-## Installation without Docker
-
-```bash
-composer install
-cp .env.example .env
-php -S 0.0.0.0:8080 -t public
-```
-
-Open:
+## Project structure
 
 ```text
-http://localhost:8080
+wabsyin-api/
+├── Dockerfile
+├── docker-compose.yml
+├── render.yaml
+├── requirements.txt
+├── start.sh
+├── .dockerignore
+├── .env.example
+└── app/
+    ├── __init__.py
+    ├── config.py
+    ├── errors.py
+    ├── signing.py
+    ├── httpc.py
+    ├── media.py
+    ├── cache.py
+    ├── select.py
+    ├── ytdlp_runner.py
+    ├── stream.py
+    ├── resolver.py
+    ├── main.py
+    └── providers/
+        ├── __init__.py
+        ├── youtube.py
+        ├── instagram.py
+        └── pinterest.py
 ```
 
-## Installation with Docker
+## Run with Docker Compose
+
+1. Review `docker-compose.yml` and replace the sample `SECRET_KEY` and `API_KEYS` values with strong, unique values.
+2. Build and start the service:
+
+   ```bash
+   docker compose up --build -d
+   ```
+3. Check health:
+
+   ```bash
+   curl http://localhost:8000/health
+   ```
+4. Open the interactive API documentation at `http://localhost:8000/docs`.
+
+The sample Compose configuration publishes port `8000`. API routes under `/api/` require the `X-API-Key` header when `API_KEYS` contains one or more keys.
+
+## Run locally (without Docker)
+
+Use Python 3.12, install the packages from `requirements.txt`, and ensure the required external tools are available: FFmpeg, Node.js 22 or newer, Deno, and the bgutil PO-token provider service. Start the provider and then run:
 
 ```bash
-cp .env.example .env
-docker compose up --build
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open:
+The included `start.sh` starts the PO-token provider and Uvicorn together inside the supplied Docker image.
 
-```text
-http://localhost:8080
-```
+## API endpoints
 
-## Enable API key authentication
+- `GET /health` — service component health.
+- `GET /api/v1/info?url=...` — metadata and signed links for available media variants.
+- `GET /api/v1/download?url=...&quality=best` — resolve and stream a selected quality.
+- `GET /api/v1/file?t=...` — stream a previously signed link; supports byte ranges for direct streams.
 
-In `.env`:
+Supported quality values include `best`, `worst`, `audio`, `2160`, `1440`, `1080`, `720`, `480`, `360`, and `240`.
 
-```env
-API_KEY_ENABLED=true
-API_KEYS=my-secret-key,my-second-secret-key
-```
+## Important notes
 
-Request:
+- Only public content that the requester is permitted to download should be accessed. Respect platform terms, creators' rights, and applicable law.
+- Private, login-gated, age-restricted, paid, or otherwise unavailable media is not supported.
+- Platform extraction behaviour can change, and cloud-host IP restrictions may cause requests to fail.
+- Set a stable, random `SECRET_KEY` in production. Rotating it invalidates previously issued signed links.
+- Replace sample API keys and restrict `CORS_ORIGINS` to the frontend origin before public deployment.
+- Do not expose `.env` files, API keys, or secret values in a public repository.
 
-```bash
-curl -H "X-API-Key: my-secret-key" http://localhost:8080/api/health
-```
+## Source extraction note
 
-or:
-
-```bash
-curl -H "Authorization: Bearer my-secret-key" http://localhost:8080/api/health
-```
-
-## Enable Redis cache
-
-```env
-CACHE_DRIVER=redis
-REDIS_URL=tcp://redis:6379
-```
-
-For local non-Docker use:
-
-```env
-REDIS_URL=tcp://127.0.0.1:6379
-```
-
-## Enable no-cookie yt-dlp public extraction
-
-```env
-ENABLE_YTDLP=true
-YTDLP_BINARY=/usr/local/bin/yt-dlp
-```
-
-The Dockerfile installs `yt-dlp` automatically.
-
-This still does not use cookies or login sessions. If the platform requires login, the API returns an unsupported or unavailable response.
-
-## Example successful info response
-
-```json
-{
-  "success": true,
-  "platform": "youtube",
-  "content_type": "video",
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-  "title": "Example Title",
-  "author": {
-    "name": "Creator",
-    "username": "CreatorID",
-    "url": "https://www.youtube.com/@creator",
-    "avatar": null
-  },
-  "thumbnail": "https://i.ytimg.com/vi/example/hqdefault.jpg",
-  "duration": 120,
-  "description": "Example description",
-  "formats": [
-    {
-      "format_id": "22",
-      "ext": "mp4",
-      "mime_type": null,
-      "quality": "720p",
-      "width": 1280,
-      "height": 720,
-      "fps": 30,
-      "tbr": 1500,
-      "abr": 128,
-      "file_size": 25000000,
-      "has_audio": true,
-      "has_video": true,
-      "is_direct": true
-    }
-  ],
-  "images": [],
-  "download_url": null,
-  "file_size": null,
-  "error": null
-}
-```
-
-## Example unsupported response
-
-```json
-{
-  "success": false,
-  "platform": "instagram",
-  "content_type": "reel",
-  "url": "https://www.instagram.com/reel/example/",
-  "title": null,
-  "author": null,
-  "thumbnail": null,
-  "duration": null,
-  "description": null,
-  "formats": [],
-  "images": [],
-  "download_url": null,
-  "file_size": null,
-  "error": "Instagram public metadata/download extraction is unavailable for this URL without login, cookies, or an authorized API token."
-}
-```
-
-## Security features
-
-- URL validation
-- HTTP/HTTPS only
-- SSRF protection
-- DNS private/reserved IP blocking
-- rate limiting
-- API key authentication option
-- request timeouts
-- response size configuration
-- no cookie support
-- no browser login support
-- no shell interpolation
-- temporary storage directories
-- structured JSON errors
-
-## Production notes
-
-Recommended production values:
-
-```env
-APP_ENV=production
-APP_DEBUG=false
-API_KEY_ENABLED=true
-RATE_LIMIT_ENABLED=true
-CACHE_DRIVER=redis
-ENABLE_YTDLP=false
-```
-
-Only enable `ENABLE_YTDLP=true` if your use case is limited to public/authorized media and your legal/compliance review approves it.
-```
-
-## Quick test commands
-
-```bash
-composer install
-cp .env.example .env
-php -S 0.0.0.0:8080 -t public
-```
-
-```bash
-curl http://localhost:8080/
-curl http://localhost:8080/api/health
-curl http://localhost:8080/api/platforms
-curl "http://localhost:8080/api/info?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-curl "http://localhost:8080/api/thumbnail?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-```
-
-## Notes for extension
-
-To add a new platform:
-
-1. Create a new adapter in `app/Adapters`.
-2. Implement `AdapterInterface`.
-3. Add it to `PlatformDetector`.
-4. Return `MediaInfo` with real metadata or a structured unsupported response.
-5. Never return fake media URLs.
+The files were separated from the supplied Markdown guide. Three obvious formatting corruptions in the source code blocks were repaired: one tuple index in `app/cache.py`, one list lookup in `app/providers/pinterest.py`, and indentation around an exception handler in `app/stream.py`. Python syntax and shell syntax checks were run; the service has not been tested against live platform endpoints.
