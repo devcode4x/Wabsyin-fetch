@@ -1,7 +1,0 @@
-node_modules
-.wrangler
-.dev.vars
-.env
-.git
-.github
-npm-debug.log
